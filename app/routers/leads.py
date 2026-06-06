@@ -13,7 +13,7 @@ from sqlalchemy import and_, func, select
 
 from app.dependencies import CurrentUserDep, DatabaseDep
 from app.models.lead import Lead, LeadStatus
-from app.schemas.lead import LeadUpdate
+from app.schemas.lead import LeadCreate, LeadUpdate
 
 router = APIRouter(prefix="/api/v1/leads", tags=["leads"])
 
@@ -43,6 +43,37 @@ def _serialize_lead(lead: Lead) -> dict:
 
 
 # ── Stats ─────────────────────────────────────────────────────────────────────
+
+
+@router.post("", status_code=201)
+async def create_lead(body: LeadCreate, user: CurrentUserDep, db: DatabaseDep):
+    """Manually create a lead from the dashboard."""
+    if body.status not in _VALID_STATUSES:
+        raise HTTPException(status_code=422, detail=f"Invalid status '{body.status}'")
+    lead = Lead(
+        organization_id=user.organization_id,
+        name=body.name,
+        email=body.email,
+        phone=body.phone,
+        company=body.company,
+        interest=body.interest,
+        lead_score=max(0, min(100, body.lead_score)),
+        status=body.status,
+    )
+    db.add(lead)
+    await db.commit()
+    await db.refresh(lead)
+
+    from app.services.notifications import emit as emit_notification
+    await emit_notification(
+        type="lead.captured",
+        org_id=str(current_user.organization_id),
+        title="New lead added manually",
+        body=f"{body.name or body.email or 'A lead'} was added by a team member.",
+        metadata={"name": body.name, "email": body.email, "score": body.lead_score},
+    )
+    return {"success": True, "data": _serialize_lead(lead)}
+
 
 @router.get("/stats")
 async def get_lead_stats(user: CurrentUserDep, db: DatabaseDep):

@@ -261,6 +261,41 @@ async def public_query(
     return {"success": True, "data": {"answer": response.answer, "sources": [s.model_dump() for s in response.sources]}}
 
 from pydantic import BaseModel, EmailStr
+
+class FeedbackRequest(BaseModel):
+    conversation_id: uuid.UUID
+    rating: int  # 1 = positive, -1 = negative
+
+
+@router.post("/chat/feedback")
+@limiter.limit("20/minute")
+async def submit_feedback(
+    request: Request,
+    body: FeedbackRequest,
+    organization: CurrentTenantDep,
+    db: DatabaseDep,
+):
+    """Record a visitor's thumbs-up / thumbs-down on a conversation."""
+    if body.rating not in (1, -1):
+        from fastapi import HTTPException
+        raise HTTPException(status_code=422, detail="rating must be 1 or -1")
+
+    result = await db.execute(
+        select(Conversation).where(
+            Conversation.id == body.conversation_id,
+            Conversation.organization_id == organization.id,
+        )
+    )
+    conv = result.scalar_one_or_none()
+    if not conv:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=404, detail="Conversation not found")
+
+    conv.rating = body.rating
+    await db.commit()
+    return {"success": True}
+
+
 class LeadRequest(BaseModel):
     name: str
     email: EmailStr

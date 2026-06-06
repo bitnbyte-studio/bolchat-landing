@@ -54,6 +54,12 @@ class Settings(BaseSettings):
     # App
     app_url: str = "http://localhost:3000"
 
+    # Notifications
+    # Read notifications are deleted after this many days; unread are kept.
+    # Per-org cap: oldest notifications beyond this total are also pruned.
+    notification_retention_days: int = 7
+    notification_max_per_org: int = 200
+
     # Admin
     admin_secret: str
     superadmin_email: str

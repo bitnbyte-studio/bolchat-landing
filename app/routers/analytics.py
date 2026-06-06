@@ -12,19 +12,34 @@ router = APIRouter(prefix="/api/v1/analytics", tags=["analytics"])
 
 
 @router.get("/overview")
-async def get_overview(user: CurrentUserDep, db: DatabaseDep):
+async def get_overview(
+    user: CurrentUserDep,
+    db: DatabaseDep,
+    days: int = Query(default=30, ge=1, le=365),
+):
     org_id = user.organization_id
     now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=days)
+    cutoff_prev = now - timedelta(days=days * 2)
 
+    # ── Period-scoped counts ──
     total_conversations_q = select(func.count(Conversation.id)).where(
-        Conversation.organization_id == org_id
+        and_(
+            Conversation.organization_id == org_id,
+            Conversation.created_at >= cutoff,
+        )
     )
 
     total_messages_q = (
         select(func.count(Message.id))
         .select_from(Message)
         .join(Conversation, Message.conversation_id == Conversation.id)
-        .where(Conversation.organization_id == org_id)
+        .where(
+            and_(
+                Conversation.organization_id == org_id,
+                Message.created_at >= cutoff,
+            )
+        )
     )
 
     # Conversations that have at least one message in the last 24 hours
@@ -66,7 +81,12 @@ async def get_overview(user: CurrentUserDep, db: DatabaseDep):
         )
         .select_from(Message)
         .join(Conversation, Message.conversation_id == Conversation.id)
-        .where(Conversation.organization_id == org_id)
+        .where(
+            and_(
+                Conversation.organization_id == org_id,
+                Message.created_at >= cutoff,
+            )
+        )
     )
 
     avg_response_time_q = (
@@ -78,49 +98,58 @@ async def get_overview(user: CurrentUserDep, db: DatabaseDep):
                 Conversation.organization_id == org_id,
                 Message.role == MessageRole.ASSISTANT,
                 Message.response_time_ms.isnot(None),
+                Message.created_at >= cutoff,
             )
         )
     )
 
-    # Trend: last 30 days vs previous 30 days
-    cutoff_30d = now - timedelta(days=30)
-    cutoff_60d = now - timedelta(days=60)
-
-    convs_last_30_q = select(func.count(Conversation.id)).where(
+    # ── Trend: this period vs previous equal period ──
+    convs_current_q = select(func.count(Conversation.id)).where(
         and_(
             Conversation.organization_id == org_id,
-            Conversation.created_at >= cutoff_30d,
+            Conversation.created_at >= cutoff,
         )
     )
-    convs_prev_30_q = select(func.count(Conversation.id)).where(
+    convs_prev_q = select(func.count(Conversation.id)).where(
         and_(
             Conversation.organization_id == org_id,
-            Conversation.created_at >= cutoff_60d,
-            Conversation.created_at < cutoff_30d,
+            Conversation.created_at >= cutoff_prev,
+            Conversation.created_at < cutoff,
         )
     )
 
-    msgs_last_30_q = (
+    msgs_current_q = (
         select(func.count(Message.id))
         .select_from(Message)
         .join(Conversation, Message.conversation_id == Conversation.id)
         .where(
             and_(
                 Conversation.organization_id == org_id,
-                Message.created_at >= cutoff_30d,
+                Message.created_at >= cutoff,
             )
         )
     )
-    msgs_prev_30_q = (
+    msgs_prev_q = (
         select(func.count(Message.id))
         .select_from(Message)
         .join(Conversation, Message.conversation_id == Conversation.id)
         .where(
             and_(
                 Conversation.organization_id == org_id,
-                Message.created_at >= cutoff_60d,
-                Message.created_at < cutoff_30d,
+                Message.created_at >= cutoff_prev,
+                Message.created_at < cutoff,
             )
+        )
+    )
+
+    # ── User satisfaction: rated conversations in the period ──
+    satisfaction_q = select(
+        func.count(case((Conversation.rating == 1, 1))).label("positive"),
+        func.count(case((Conversation.rating.isnot(None), 1))).label("rated"),
+    ).where(
+        and_(
+            Conversation.organization_id == org_id,
+            Conversation.created_at >= cutoff,
         )
     )
 
@@ -132,15 +161,20 @@ async def get_overview(user: CurrentUserDep, db: DatabaseDep):
     total_chunks = (await db.execute(total_chunks_q)).scalar()
     avg_messages_per_conversation = (await db.execute(avg_messages_q)).scalar()
     avg_response_time_ms = (await db.execute(avg_response_time_q)).scalar()
-    convs_last_30 = (await db.execute(convs_last_30_q)).scalar()
-    convs_prev_30 = (await db.execute(convs_prev_30_q)).scalar()
-    msgs_last_30 = (await db.execute(msgs_last_30_q)).scalar()
-    msgs_prev_30 = (await db.execute(msgs_prev_30_q)).scalar()
+    convs_current = (await db.execute(convs_current_q)).scalar()
+    convs_prev = (await db.execute(convs_prev_q)).scalar()
+    msgs_current = (await db.execute(msgs_current_q)).scalar()
+    msgs_prev = (await db.execute(msgs_prev_q)).scalar()
+    sat_row = (await db.execute(satisfaction_q)).one()
 
     def pct_change(current: int, previous: int) -> float | None:
         if not previous:
             return None
         return round((current - previous) / previous * 100, 1)
+
+    user_satisfaction_pct: float | None = None
+    if sat_row.rated > 0:
+        user_satisfaction_pct = round(sat_row.positive / sat_row.rated * 100, 1)
 
     return {
         "success": True,
@@ -155,8 +189,10 @@ async def get_overview(user: CurrentUserDep, db: DatabaseDep):
             "avg_response_time_ms": (
                 round(avg_response_time_ms, 1) if avg_response_time_ms is not None else None
             ),
-            "conversations_trend_pct": pct_change(convs_last_30, convs_prev_30),
-            "messages_trend_pct": pct_change(msgs_last_30, msgs_prev_30),
+            "conversations_trend_pct": pct_change(convs_current, convs_prev),
+            "messages_trend_pct": pct_change(msgs_current, msgs_prev),
+            "user_satisfaction_pct": user_satisfaction_pct,
+            "rated_conversations": sat_row.rated,
         },
     }
 

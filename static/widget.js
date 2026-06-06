@@ -25,6 +25,7 @@
   let hasEnteredView = false;
   let savedBodyOverflow = "";
   let bodyScrollLocked = false;
+  let feedbackGiven = false;
 
   /* ── Mobile detection ── */
   function isMobile() { return window.innerWidth <= 480; }
@@ -510,6 +511,12 @@
       .bc-powered { padding: 0 12px 9px; text-align: center; color: #98a2b3; font-size: 10px; line-height: 1.2; }
       .bc-powered a { color: #667085; font-weight: 700; text-decoration: none; }
 
+      /* ── Feedback row ── */
+      .bc-feedback-row { display: flex; align-items: center; gap: 6px; padding: 2px 8px 6px; margin-left: 40px; }
+      .bc-feedback-label { font-size: 11px; color: #94a3b8; }
+      .bc-feedback-btn { background: none; border: 1px solid #e2e8f0; border-radius: 6px; padding: 2px 8px; cursor: pointer; font-size: 14px; line-height: 1.6; transition: background 0.15s, border-color 0.15s; }
+      .bc-feedback-btn:hover { background: #f1f5f9; border-color: #cbd5e1; }
+
       /* ══════════════════ MOBILE — FULL SCREEN (WhatsApp Style) ══════════════════ */
       @media (max-width: 480px) {
         .bc-panel {
@@ -658,6 +665,19 @@
     } catch (e) { /* silent */ }
   }
 
+  async function submitFeedback(rating) {
+    if (!sessionId || feedbackGiven) return;
+    feedbackGiven = true;
+    render();
+    try {
+      await fetch(`${API_URL}/api/v1/public/chat/feedback`, {
+        method: "POST",
+        headers: { ...reqHeaders(), "Content-Type": "application/json" },
+        body: JSON.stringify({ conversation_id: sessionId, rating }),
+      });
+    } catch (e) { /* silent */ }
+  }
+
   async function sendQuery(question) {
     const h = reqHeaders();
     if (sessionId) h["X-Conversation-ID"] = sessionId;
@@ -703,7 +723,25 @@
   }
 
   function renderMessages(container) {
-    messages.forEach(m => container.appendChild(renderMessage(m)));
+    const lastBotIdx = messages.reduce((acc, m, i) => m.from === "bot" ? i : acc, -1);
+
+    messages.forEach((m, idx) => {
+      container.appendChild(renderMessage(m));
+      // Show thumbs feedback row after the last bot message (skip the opening greeting at idx 0)
+      if (!isLoading && idx === lastBotIdx && idx > 0 && sessionId && !feedbackGiven) {
+        const row = el("div", { class: "bc-feedback-row" });
+        row.appendChild(el("span", { class: "bc-feedback-label" }, "Was this helpful?"));
+        row.appendChild(el("button", {
+          class: "bc-feedback-btn", type: "button", title: "Yes",
+          onClick: () => submitFeedback(1),
+        }, "👍"));
+        row.appendChild(el("button", {
+          class: "bc-feedback-btn", type: "button", title: "No",
+          onClick: () => submitFeedback(-1),
+        }, "👎"));
+        container.appendChild(row);
+      }
+    });
 
     if (isLoading) {
       container.appendChild(
@@ -722,7 +760,7 @@
 
   /* ── Render: Launcher ── */
   function buildLauncher(side) {
-    const shape = isOpen ? "circle" : (cfg.launcher_shape || "circle");
+    const shape = cfg.launcher_shape || "circle";
     const shapeClass = `bc-shape-${shape}`;
     const showText = !isOpen && (shape === "pill") && cfg.launcher_text;
 

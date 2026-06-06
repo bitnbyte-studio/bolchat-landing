@@ -33,9 +33,11 @@ from app.routers import (
     documents,
     knowledge_base,
     leads,
+    notifications,
     public,
     widgets,
 )
+from app.services.notifications import notification_worker
 
 setup_logging()
 logger = logging.getLogger(__name__)
@@ -185,6 +187,8 @@ async def lifespan(app: FastAPI):
     await _run_startup_action("qdrant", _check_qdrant, startup_checks, startup_errors)
     await _run_startup_action("redis", _check_redis, startup_checks, startup_errors)
 
+    worker_task = asyncio.create_task(notification_worker())
+
     failed = [name for name, state in startup_checks.items() if state != "ok"]
     if failed:
         logger.error(
@@ -200,6 +204,8 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         logger.info("Shutting down RAG SaaS API.")
+        worker_task.cancel()
+        await asyncio.gather(worker_task, return_exceptions=True)
         await close_qdrant()
         redis_client = await get_redis_client()
         redis_close = getattr(redis_client, "aclose", None)
@@ -330,6 +336,7 @@ app.include_router(knowledge_base.router)
 app.include_router(documents.router)
 app.include_router(chat.router)
 app.include_router(leads.router)
+app.include_router(notifications.router)
 app.include_router(public.router)
 
 

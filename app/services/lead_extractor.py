@@ -278,6 +278,16 @@ async def process_lead_from_message(
             db.add(lead)
 
         await db.commit()
+
+        # Fire-and-forget — never blocks chat response
+        from app.services.notifications import emit as emit_notification
+        await emit_notification(
+            type="lead.captured",
+            org_id=str(organization_id),
+            title="New lead captured",
+            body=f"{name or email or 'A visitor'} just submitted their info.",
+            metadata={"name": name, "email": email, "score": score},
+        )
         logger.info(
             "Lead upserted.",
             extra={

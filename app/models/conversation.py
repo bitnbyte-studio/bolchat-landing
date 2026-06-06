@@ -17,6 +17,7 @@ class Conversation(Base):
     
     visitor_id: Mapped[str | None] = mapped_column(String(255), nullable=True) # Browser fingerprint or session id
     metadata_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    rating: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 1=positive, -1=negative
     
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

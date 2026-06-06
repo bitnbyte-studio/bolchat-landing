@@ -1,6 +1,7 @@
 import uuid
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.dependencies import CurrentUserDep, DatabaseDep
 from app.models.agent import Agent
@@ -61,6 +62,8 @@ async def update_agent_widget(
     update_data = body.model_dump(exclude_unset=True)
     for key, value in update_data.items():
         setattr(widget, key, value)
+        if key == "theme":  # JSON column — force SQLAlchemy change detection
+            flag_modified(widget, "theme")
 
     await db.commit()
     await db.refresh(widget)

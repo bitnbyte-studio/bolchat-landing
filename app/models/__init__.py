@@ -6,6 +6,7 @@ from app.models.agent import Agent, AgentKnowledgeBase
 from app.models.widget import Widget
 from app.models.conversation import Conversation, Message, MessageRole
 from app.models.lead import Lead, LeadStatus
+from app.models.notification import Notification
 
 __all__ = [
     "Organization", 
@@ -21,5 +22,6 @@ __all__ = [
     "Message",
     "MessageRole",
     "Lead",
-    "LeadStatus"
+    "LeadStatus",
+    "Notification",
 ]

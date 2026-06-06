@@ -5,6 +5,16 @@ from typing import Any
 from pydantic import BaseModel
 
 
+class LeadCreate(BaseModel):
+    name: str | None = None
+    email: str | None = None
+    phone: str | None = None
+    company: str | None = None
+    interest: str | None = None
+    lead_score: int = 50
+    status: str = "new"
+
+
 class LeadResponse(BaseModel):
     id: str
     organization_id: str
