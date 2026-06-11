@@ -1,0 +1,26 @@
+version: '3.8'
+
+services:
+  # 1. The FastAPI Web Server
+  api:
+    image: bolchat-rag-api:latest  # Replace with your Azure Container Registry image name
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      - RUN_MIGRATIONS_ON_STARTUP=true
+    env_file:
+      - .env
+    restart: always
+
+  # 2. The RQ Background Worker
+  worker:
+    image: bolchat-rag-api:latest  # Must be the exact same image as the api service
+    build: .
+    # We override the default CMD in the Dockerfile to run the worker instead
+    command: ["rq", "worker", "document-ingestion", "--url", "${REDIS_URL}"]
+    env_file:
+      - .env
+    restart: always
+    depends_on:
+      - api

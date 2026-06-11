@@ -44,6 +44,7 @@ async def upsert_chunks(
     chunks: list[str],
     embeddings: list[list[float]],
     filename: str,
+    chunk_index_offset: int = 0,
 ) -> None:
     name = _collection_name(organization_id)
     await create_organization_collection(client, organization_id)
@@ -54,7 +55,7 @@ async def upsert_chunks(
             payload={
                 "document_id": str(document_id),
                 "knowledge_base_id": str(knowledge_base_id),
-                "chunk_index": idx,
+                "chunk_index": chunk_index_offset + idx,
                 "text": chunk,
                 "filename": filename,
             },
@@ -62,9 +63,7 @@ async def upsert_chunks(
         for idx, (chunk, emb) in enumerate(zip(chunks, embeddings))
     ]
 
-    BATCH = 100
-    for i in range(0, len(points), BATCH):
-        await client.upsert(collection_name=name, points=points[i : i + BATCH])
+    await client.upsert(collection_name=name, points=points)
 
     logger.info("Upserted %d chunks for doc %s in %s", len(points), document_id, name)
 

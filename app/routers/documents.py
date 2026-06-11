@@ -1,77 +1,28 @@
 import logging
 import uuid
 from typing import Annotated
-from fastapi import APIRouter, BackgroundTasks, HTTPException, UploadFile, status, Query, Request
-from app.core.limiter import limiter
+
+from fastapi import APIRouter, HTTPException, Query, Request, UploadFile, status
 from sqlalchemy import select
 
 from app.config import settings
+from app.core.limiter import limiter
 from app.dependencies import CurrentUserDep, DatabaseDep, QdrantDep
 from app.models.document import Document, DocumentStatus
 from app.models.knowledge_base import KnowledgeBase
 from app.schemas.document import DocumentResponse, UploadResponse
-from app.services.document_processor import ALLOWED_CONTENT_TYPES, extract_text
-from app.services.chunker import recursive_chunk
-from app.services.embedding import embed_texts
-from app.services.vector_store import delete_document_chunks, upsert_chunks
-from app.database import async_session_factory
+from app.services.document_processor import ALLOWED_CONTENT_TYPES
+from app.services.file_storage import (
+    delete_document_object,
+    document_object_key,
+    upload_document_bytes,
+)
+from app.services.ingestion_queue import enqueue_document_ingestion
+from app.services.vector_store import delete_document_chunks
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/documents", tags=["documents"])
-
-
-async def _process_document(
-    document_id: uuid.UUID,
-    organization_id: uuid.UUID,
-    knowledge_base_id: uuid.UUID,
-    file_bytes: bytes,
-    content_type: str,
-    filename: str,
-) -> None:
-    """Background task: parse -> chunk -> embed -> store in Qdrant."""
-    from qdrant_client import AsyncQdrantClient
-
-    async with async_session_factory() as db:
-        try:
-            text = extract_text(file_bytes, content_type)
-            chunks = recursive_chunk(
-                text,
-                chunk_size=settings.chunk_size,
-                chunk_overlap=settings.chunk_overlap,
-            )
-            if not chunks:
-                raise ValueError("No text chunks generated from document.")
-
-            embeddings = embed_texts(chunks)
-
-            if settings.qdrant_url and settings.qdrant_api_key:
-                qdrant = AsyncQdrantClient(
-                    url=settings.qdrant_url,
-                    api_key=settings.qdrant_api_key
-                )
-            else:
-                qdrant = AsyncQdrantClient(host=settings.qdrant_host, port=settings.qdrant_port)
-            await upsert_chunks(
-                qdrant, organization_id, document_id, knowledge_base_id, chunks, embeddings, filename
-            )
-            await qdrant.close()
-
-            result = await db.execute(select(Document).where(Document.id == document_id))
-            doc = result.scalar_one()
-            doc.status = DocumentStatus.READY
-            doc.chunk_count = len(chunks)
-            await db.commit()
-            logger.info("Document %s processed: %d chunks", document_id, len(chunks))
-
-        except Exception:
-            logger.exception("Failed to process document %s", document_id)
-            result = await db.execute(select(Document).where(Document.id == document_id))
-            doc = result.scalar_one_or_none()
-            if doc:
-                doc.status = DocumentStatus.FAILED
-                doc.error_message = "Processing failed. Check server logs."
-                await db.commit()
 
 
 @router.post("/upload", status_code=202)
@@ -81,8 +32,6 @@ async def upload_document(
     file: UploadFile,
     organization: CurrentUserDep,
     db: DatabaseDep,
-    qdrant: QdrantDep,
-    background_tasks: BackgroundTasks,
     kb_id: Annotated[uuid.UUID, Query(alias="kbId")]
 ) -> UploadResponse:
     # 1. Verify Knowledge Base belongs to Organization
@@ -111,27 +60,38 @@ async def upload_document(
         )
 
     doc_id = uuid.uuid4()
+    filename = file.filename or "untitled"
+    storage_key = document_object_key(organization.organization_id, doc_id, filename)
+    try:
+        upload_document_bytes(storage_key, file_bytes, content_type)
+    except Exception as exc:
+        logger.exception("Failed to upload document to S3")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Document storage is temporarily unavailable. Please try again shortly.",
+        ) from exc
+
     document = Document(
         id=doc_id,
         organization_id=organization.organization_id,
         knowledge_base_id=kb_id,
-        filename=file.filename or "untitled",
+        filename=filename,
         file_type=ALLOWED_CONTENT_TYPES[content_type],
+        content_type=content_type,
+        storage_key=storage_key,
         status=DocumentStatus.PROCESSING,
     )
     db.add(document)
     await db.commit()
     await db.refresh(document)
 
-    background_tasks.add_task(
-        _process_document,
-        document_id=doc_id,
-        organization_id=organization.organization_id,
-        knowledge_base_id=kb_id,
-        file_bytes=file_bytes,
-        content_type=content_type,
-        filename=file.filename or "untitled",
-    )
+    try:
+        enqueue_document_ingestion(str(document.id))
+    except Exception as exc:
+        logger.exception("Failed to enqueue document ingestion job")
+        document.status = DocumentStatus.FAILED
+        document.error_message = "Document was stored but processing could not be queued."
+        await db.commit()
 
     return UploadResponse(
         document=DocumentResponse(
@@ -193,5 +153,10 @@ async def delete_document(
         await delete_document_chunks(qdrant, organization.organization_id, document_id)
     except Exception as e:
         logger.warning("Failed to delete chunks from Qdrant for doc %s: %s", document_id, e)
+    if doc.storage_key:
+        try:
+            delete_document_object(doc.storage_key)
+        except Exception as e:
+            logger.warning("Failed to delete S3 object for doc %s: %s", document_id, e)
     await db.delete(doc)
     await db.commit()

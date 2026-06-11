@@ -74,6 +74,7 @@ async def _reset_orphaned_documents() -> None:
         result = await db.execute(
             update(Document)
             .where(Document.status == DocumentStatus.PROCESSING)
+            .where(Document.storage_key.is_(None))
             .values(
                 status=DocumentStatus.FAILED,
                 error_message="Server restarted during processing. Please re-upload.",

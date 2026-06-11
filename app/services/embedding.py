@@ -1,19 +1,22 @@
 import logging
-
-from fastembed import TextEmbedding
+from typing import TYPE_CHECKING
 
 from app.config import settings
 
+if TYPE_CHECKING:
+    from fastembed import TextEmbedding
+
 logger = logging.getLogger(__name__)
 
-_model: TextEmbedding | None = None
+_model: "TextEmbedding | None" = None
 
 
-def _get_model() -> TextEmbedding:
+def _get_model() -> "TextEmbedding":
     """Lazy-load the embedding model (singleton). First call downloads the model
     if it's not already cached (~50MB for bge-small-en-v1.5)."""
     global _model
     if _model is None:
+        from fastembed import TextEmbedding
         logger.info("Loading local embedding model: %s", settings.embedding_model)
         _model = TextEmbedding(model_name=settings.embedding_model)
         logger.info("Embedding model loaded successfully.")
